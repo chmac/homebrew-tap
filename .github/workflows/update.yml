@@ -1,0 +1,99 @@
+name: update
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Regenerate formula from the latest tm-gatus release
+        run: |
+          set -euo pipefail
+
+          # Latest non-draft, non-prerelease release. No release yet is fine.
+          if ! tag=$(gh release view --repo chmac/tm-gatus --json tagName --jq .tagName 2>err.txt); then
+            if grep -q "release not found" err.txt; then
+              echo "No tm-gatus release yet; nothing to do."
+              exit 0
+            fi
+            cat err.txt
+            exit 1
+          fi
+          version=${tag#v}
+
+          gh release download "$tag" --repo chmac/tm-gatus --pattern SHA256SUMS --dir .
+          hash_for() {
+            h=$(awk -v f="tm-gatus_${tag}_darwin_$1.tar.gz" '$2 == f {print $1}' SHA256SUMS)
+            if ! [[ $h =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::No valid sha256 for darwin_$1 in SHA256SUMS of $tag"
+              exit 1
+            fi
+            echo "$h"
+          }
+          arm64=$(hash_for arm64)
+          amd64=$(hash_for amd64)
+          rm SHA256SUMS err.txt
+
+          cat > Formula/tm-gatus.rb <<'TEMPLATE'
+          class TmGatus < Formula
+            desc "Checks Time Machine status and reports it to Gatus"
+            homepage "https://github.com/chmac/tm-gatus"
+            version "@VERSION@"
+            license "GPL-3.0-only"
+
+            on_arm do
+              url "https://github.com/chmac/tm-gatus/releases/download/@TAG@/tm-gatus_@TAG@_darwin_arm64.tar.gz"
+              sha256 "@ARM64@"
+            end
+
+            on_intel do
+              url "https://github.com/chmac/tm-gatus/releases/download/@TAG@/tm-gatus_@TAG@_darwin_amd64.tar.gz"
+              sha256 "@AMD64@"
+            end
+
+            def install
+              bin.install "tm-gatus"
+            end
+
+            def caveats
+              <<~EOS
+                To set up, run:
+                  tm-gatus init
+                  tm-gatus install
+
+                Before uninstalling, remove the hourly launch agent:
+                  tm-gatus disable
+                  brew uninstall tm-gatus
+              EOS
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/tm-gatus --version")
+            end
+          end
+          TEMPLATE
+          # Strip the YAML indentation, then fill in the placeholders.
+          sed -i.bak -e 's/^          //' \
+            -e "s/@VERSION@/$version/" -e "s/@TAG@/$tag/g" \
+            -e "s/@ARM64@/$arm64/" -e "s/@AMD64@/$amd64/" Formula/tm-gatus.rb
+          rm Formula/tm-gatus.rb.bak
+
+          if [ -z "$(git status --porcelain Formula)" ]; then
+            echo "Formula already up to date at $tag."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/tm-gatus.rb
+          git commit -m "tm-gatus $tag"
+          git push
