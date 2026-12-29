@@ -14,11 +14,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
-
       - name: Regenerate formula from the latest tm-gatus release
         run: |
           set -euo pipefail
+
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" tap
+          cd tap
 
           # Latest non-draft, non-prerelease release. No release yet is fine.
           if ! tag=$(gh release view --repo chmac/tm-gatus --json tagName --jq .tagName 2>err.txt); then
@@ -44,6 +45,7 @@ jobs:
           amd64=$(hash_for amd64)
           rm SHA256SUMS err.txt
 
+          mkdir -p Formula
           cat > Formula/tm-gatus.rb <<'TEMPLATE'
           class TmGatus < Formula
             desc "Checks Time Machine status and reports it to Gatus"
